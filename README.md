@@ -14,26 +14,30 @@ A music player with playlists, recommendations, and rooms where everyone hears t
 
 ## Built with
 
-React 19, Redux Toolkit, Vite, Socket.IO. Node, Express 5, MongoDB with Mongoose. Spotify Web API. Vitest and Supertest.
+- **Frontend:** React 19, Redux Toolkit, Vite, Socket.IO.
+- **Backend:** Python, FastAPI, Pydantic, python-socketio, MongoDB (PyMongo's async driver). Spotify Web API.
+- **Tests:** pytest and Vitest.
 
 ## How the interesting parts work
 
-**Staying in sync** (`server/src/rooms.js`, `client/src/store/room.js`). The server stores "position P at time T" instead of streaming positions. Each guest measures how far its clock is from the server's, works out where the song should be now, and jumps only when it is more than 0.6 seconds off.
+**Staying in sync** (`server/app/rooms.py`, `client/src/store/room.js`). The server stores "position P at time T" instead of streaming positions. Each guest measures how far its clock is from the server's, works out where the song should be now, and jumps only when it is more than 0.6 seconds off.
 
-**Recommendations** (`server/src/lib/recommend.js`) mix two signals: how alike tracks sound (genre, mood, tempo, energy), and how often they share a playlist.
+**Recommendations** (`server/app/recommend.py`) mix two signals: how alike tracks sound (genre, mood, tempo, energy), and how often they share a playlist.
 
 **Reordering** saves only if the new list holds exactly the same tracks and nothing changed meanwhile, so an edit in another tab can never drop a song.
 
 ## Run it
 
-You need Node 22 or newer. Nothing else: the demo starts its own temporary database.
+You need [Node 22+](https://nodejs.org) and [Python 3.11+](https://www.python.org/downloads/). The demo sets up its own Python environment and temporary database.
 
 ```bash
 npm install
 npm run demo
 ```
 
-Open http://localhost:4200 and press **Use the demo account**. The first run downloads MongoDB (about 100 MB). Data is gone when you stop it.
+Open http://localhost:4200 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages and downloads MongoDB. Data is gone when you stop it.
+
+FastAPI's interactive API page is at http://localhost:4200/api/docs.
 
 To keep data, use Docker (`docker compose up --build`), or your own MongoDB:
 
@@ -62,13 +66,13 @@ The `Dockerfile` builds one container that serves both the API and the site, so 
 | Variable | Value |
 | --- | --- |
 | `MONGODB_URI` | A MongoDB Atlas (or other) connection string |
-| `JWT_SECRET` | `openssl rand -hex 32`. The server will not start without it |
+| `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"`. The server will not start without it |
 | `TRUST_PROXY` | `1` behind the host's load balancer |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional, for Spotify search |
 
-Leave `DEMO_MODE` unset: it creates accounts with public passwords. Run `npm run seed` once to add the catalogue.
+Leave `DEMO_MODE` unset: it creates accounts with public passwords. Run `python -m app.seed` in the container once to add the catalogue.
 
-Rooms live in the server's memory, so run a single instance. To run several, add the Socket.IO Redis adapter and move the rooms to Redis.
+Rooms live in the server's memory, so run a single instance. To run several, add Socket.IO's Redis manager and move the rooms to Redis.
 
 ## Good to know
 

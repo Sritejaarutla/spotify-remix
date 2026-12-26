@@ -1,10 +1,14 @@
-import { readFileSync } from 'node:fs';
+"""Original tracks by invented artists, composed by tools/make_music.py.
 
-const audio = JSON.parse(readFileSync(new URL('../media/audio.json', import.meta.url)));
+file | title | artist | genre | moods | energy | colours | starting plays
+"""
+import json
+from pathlib import Path
 
-// Original tracks by invented artists, composed by tools/make_music.py.
-// file | title | artist | genre | moods | energy | colours | starting plays
-const rows = `
+MEDIA = Path(__file__).resolve().parents[1] / "media"
+AUDIO = json.loads((MEDIA / "audio.json").read_text(encoding="utf-8"))
+
+ROWS = """
 night-bus-home|Night Bus Home|Kacheguda Tapes|Lo-fi|mellow, night|0.3|#1f2a52,#f0a35e,#f4e3c1|48
 chai-at-four|Chai at Four|Kacheguda Tapes|Lo-fi|mellow, warm|0.28|#8c3b2a,#f3c98b,#fff1dc|45
 rain-on-tin|Rain on Tin|Meghna Loops|Lo-fi|mellow, rainy|0.22|#30475e,#9fc3cf,#f1f1e8|41
@@ -21,16 +25,25 @@ kite-day|Kite Day|The Terrace Club|Indie Pop|bright, warm|0.62|#118ab2,#ffd166,#
 second-breakfast|Second Breakfast|The Terrace Club|Indie Pop|bright, warm|0.6|#ee6c4d,#e0fbfc,#293241|40
 loud-bazaar|Loud Bazaar|Meghna Loops|Breakbeat|bright, driving|0.7|#6a040f,#faa307,#ffe8d6|35
 tape-fire|Tape Fire|Pixel Nagaram|Breakbeat|driving, deep|0.74|#264027,#ff7b00,#f5ebe0|32
-`;
-const list = (text) => text.split(',').map((v) => v.trim());
+"""
 
-export const library = rows.trim().split('\n').map((row) => {
-  const [key, title, artist, genre, moods, energy, colors, plays] = row.split('|');
-  return { key, title, artist, genre, moods: list(moods), energy: +energy, colors: list(colors), plays: +plays, ...audio[key] };
-});
 
-export const starterPlaylists = [
-  ['Last Metro', 'For the ride back.', ['night-bus-home', 'neon-toll-gate', 'paper-planets', 'slow-lift', 'outer-ring-road']],
-  ['Ship It', 'Heads down until the build is green.', ['warehouse-nine', 'copper-wire', 'tape-fire', 'arcade-monsoon', 'loud-bazaar']],
-  ['Balcony Weather', 'Sun out, feet up.', ['kite-day', 'second-breakfast', 'chai-at-four', 'charminar-dub']],
-];
+def track(row: str) -> dict:
+    key, title, artist, genre, moods, energy, colors, plays = row.split("|")
+    return {
+        "source": "library", "key": key, "title": title, "artist": artist, "genre": genre,
+        "moods": moods.split(", "), "energy": float(energy), "colors": colors.split(","), "plays": int(plays),
+        **AUDIO[key],  # tempo, length and waveform
+    }
+
+
+LIBRARY = [track(row) for row in ROWS.strip().splitlines()]
+
+STARTER_PLAYLISTS = [
+    ("Last Metro", "For the ride back.",
+     ["night-bus-home", "neon-toll-gate", "paper-planets", "slow-lift", "outer-ring-road"]),
+    ("Ship It", "Heads down until the build is green.",
+     ["warehouse-nine", "copper-wire", "tape-fire", "arcade-monsoon", "loud-bazaar"]),
+    ("Balcony Weather", "Sun out, feet up.",
+     ["kite-day", "second-breakfast", "chai-at-four", "charminar-dub"]),
+]
