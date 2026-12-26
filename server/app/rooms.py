@@ -15,11 +15,13 @@ from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 
 import socketio
-from bson import ObjectId
+from sqlalchemy import select
 from socketio.exceptions import ConnectionRefusedError
 
 from .auth import COOKIE, user_from_token
-from .db import db
+from .db import database, parse_id
+from .errors import ApiError
+from .models import Track
 from .tracks import public_track
 
 log = logging.getLogger("uvicorn.error")
@@ -119,10 +121,15 @@ async def step_in(sid: str, room: Room) -> dict:
 
 
 async def library_track(track_id) -> dict:
-    valid = isinstance(track_id, str) and ObjectId.is_valid(track_id)
-    track = await db.tracks.find_one({"_id": ObjectId(track_id), "source": "library"}) if valid else None
+    refusal = RoomError("Only library tracks can play in a room")
+    try:
+        wanted = select(Track).where(Track.id == parse_id(str(track_id)), Track.source == "library")
+    except ApiError:
+        raise refusal from None
+    async with database.session() as db:
+        track = await db.scalar(wanted)
     if not track:
-        raise RoomError("Only library tracks can play in a room")
+        raise refusal
     return public_track(track)
 
 
@@ -132,10 +139,11 @@ async def connect(sid, environ, _auth=None):
         cookie = SimpleCookie(environ.get("HTTP_COOKIE", "")).get(COOKIE)
     except CookieError:
         cookie = None
-    user = await user_from_token(cookie.value if cookie else None)
+    async with database.session() as db:
+        user = await user_from_token(db, cookie.value if cookie else None)
     if not user:
         raise ConnectionRefusedError("Please sign in first")
-    await sio.save_session(sid, {"name": user["name"]})
+    await sio.save_session(sid, {"name": user.name})
 
 
 @sio.event

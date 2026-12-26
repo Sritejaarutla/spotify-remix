@@ -1,22 +1,24 @@
 import asyncio
 import socket
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import socketio
 import uvicorn
+from sqlalchemy import select
 
 from app import rooms, spotify
 from app.auth import COOKIE
 from app.config import config
-from app.db import db
 from app.main import app
+from app.models import Track
 from app.recommend import company_of, recommend
 
 
 @pytest.fixture
-async def ids():
-    return {t["key"]: str(t["_id"]) async for t in db.tracks.find({"source": "library"})}
+async def ids(db):
+    return {t.key: str(t.id) for t in await db.scalars(select(Track).where(Track.source == "library"))}
 
 
 async def create(person, **changes):
@@ -29,6 +31,9 @@ async def test_search_seeking_and_paths_outside_the_music_folder(guest):
     found = (await guest.get("/api/tracks?q=vector night")).json()["tracks"]
     assert sorted(t["title"] for t in found) == ["Neon Toll Gate", "Outer Ring Road"]
     assert (await guest.get("/api/tracks?q=(")).json()["tracks"] == []
+    assert "Dub" in (await guest.get("/api/genres")).json()["genres"]
+    dub = (await guest.get("/api/tracks?genre=Dub")).json()["tracks"]
+    assert sorted(t["title"] for t in dub) == ["Charminar Dub", "Slow Lift"]
     part = await guest.get(found[0]["audio"], headers={"range": "bytes=0-99"})
     assert (part.status_code, part.headers["content-type"], len(part.content)) == (206, "audio/mpeg", 100)
     assert (await guest.get("/media/audio/..%2faudio.json")).status_code == 404
@@ -52,6 +57,15 @@ async def test_playlists_add_refuse_duplicates_reorder_without_losing_tracks_and
     assert [t["title"] for t in page["playlist"]["tracks"]] == ["Tape Fire", "Slow Lift"]
     assert len(page["suggestions"]) == 4
     assert "Tape Fire" not in [t["title"] for t in page["suggestions"]]
+
+
+async def test_adding_many_tracks_at_once_keeps_them_all(me, ids):
+    url = await create(me)
+    adds = [me.post(f"{url}/tracks", json={"track": track}) for track in [*ids.values(), *ids.values()]]
+    codes = [reply.status_code for reply in await asyncio.gather(*adds)]
+    assert (codes.count(204), codes.count(409)) == (len(ids), len(ids))
+    tracks = (await me.get(url)).json()["playlist"]["tracks"]
+    assert {t["id"] for t in tracks} == set(ids.values())
 
 
 async def test_private_playlists_stay_private_and_shared_ones_are_read_only_for_others(guest, sign_up, ids):
@@ -83,9 +97,11 @@ async def test_likes_and_plays_shape_recommendations(me, ids):
 
 
 def test_tracks_that_share_playlists_pull_each_other_up():
-    tracks = [{"_id": i, "title": i, "artist": i, "plays": 0} for i in "abc"]
+    tracks = [
+        SimpleNamespace(id=i, title=i, artist=i, plays=0, genre=None, moods=[], bpm=None, energy=None) for i in "abc"
+    ]
     picks = recommend(tracks, {"a": 1}, company_of([["a", "c"], ["a", "c"], ["b"]]))
-    assert [track["title"] for track, _ in picks] == ["c", "b"]
+    assert [track.title for track, _ in picks] == ["c", "b"]
 
 
 async def test_spotify_shares_one_token_trusts_only_its_own_details_and_explains_failures(me, monkeypatch):

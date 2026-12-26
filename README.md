@@ -15,10 +15,12 @@ A music player with playlists, recommendations, and rooms where everyone hears t
 ## Built with
 
 - **Frontend:** React 19, Redux Toolkit, Vite, Socket.IO.
-- **Backend:** Python, FastAPI, Pydantic, python-socketio, MongoDB (PyMongo's async driver). Spotify Web API.
+- **Backend:** Python, FastAPI, Pydantic, python-socketio, PostgreSQL with SQLAlchemy 2 and Alembic migrations. Spotify Web API.
 - **Tests:** pytest and Vitest.
 
 ## How the interesting parts work
+
+**The database** (`server/app/models.py`). Playlists and tracks meet in a `playlist_tracks` table that holds each track's position, so a track can be in many playlists but only once in each. Table changes are Alembic migrations that run when the server starts.
 
 **Staying in sync** (`server/app/rooms.py`, `client/src/store/room.js`). The server stores "position P at time T" instead of streaming positions. Each guest measures how far its clock is from the server's, works out where the song should be now, and jumps only when it is more than 0.6 seconds off.
 
@@ -35,14 +37,14 @@ npm install
 npm run demo
 ```
 
-Open http://localhost:4200 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages and downloads MongoDB. Data is gone when you stop it.
+Open http://localhost:4200 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages. Data is gone when you stop it.
 
 FastAPI's interactive API page is at http://localhost:4200/api/docs.
 
-To keep data, use Docker (`docker compose up --build`), or your own MongoDB:
+To keep data, use Docker (`docker compose up --build`), or your own PostgreSQL (create an empty database called `spotify_remix` first):
 
 ```bash
-cp .env.example .env     # set MONGODB_URI
+cp .env.example .env     # set DATABASE_URL
 npm run seed
 npm run dev              # http://localhost:5175, reloads as you edit
 ```
@@ -57,7 +59,9 @@ Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard
 npm test
 ```
 
-The API tests run against a real MongoDB started just for them. GitHub Actions runs them on every push.
+The API tests run against a real PostgreSQL started just for them. GitHub Actions runs them on Windows and Linux on every push.
+
+After changing `server/app/models.py`, write a migration with `npm run migration -- "what changed"` (needs `DATABASE_URL`).
 
 ## Put it online
 
@@ -65,7 +69,7 @@ The `Dockerfile` builds one container that serves both the API and the site, so 
 
 | Variable | Value |
 | --- | --- |
-| `MONGODB_URI` | A MongoDB Atlas (or other) connection string |
+| `DATABASE_URL` | A PostgreSQL address, from Neon, Supabase, Amazon RDS or your host |
 | `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"`. The server will not start without it |
 | `TRUST_PROXY` | `1` behind the host's load balancer |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Optional, for Spotify search |

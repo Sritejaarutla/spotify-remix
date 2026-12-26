@@ -1,68 +1,84 @@
-import re
 from collections import defaultdict
-from datetime import UTC, datetime
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .auth import Member
-from .db import db, object_id
+from .db import Db, parse_id
 from .errors import ApiError
 from .limits import Limiter
+from .models import Like, Play, Playlist, PlaylistTrack, Track
 from .recommend import company_of, recommend
 from .spotify import search_spotify
+from .users import liked_ids
 
 router = APIRouter(tags=["music"])
 searches = Limiter(30, 60, "That is a lot of searching. Wait a minute.")
 PUBLIC = ("source", "key", "title", "artist", "genre", "moods", "bpm", "duration", "peaks", "colors", "image")
+SEARCHED = (Track.title, Track.artist, Track.genre, func.array_to_string(Track.moods, ","))
 
 
 class PlayBody(BaseModel):
     track: str
 
 
-def public_track(track: dict) -> dict:
-    shown = {"id": str(track["_id"]), **{key: track[key] for key in PUBLIC if track.get(key) is not None}}
-    if track["source"] == "library":
-        return {**shown, "audio": f"/media/audio/{track['key']}.mp3"}
-    return {**shown, "spotifyId": track["key"].removeprefix("spotify:")}
+def public_track(track: Track) -> dict:
+    shown = {"id": str(track.id), **{name: value for name in PUBLIC if (value := getattr(track, name)) is not None}}
+    if track.source == "library":
+        return {**shown, "audio": f"/media/audio/{track.key}.mp3"}
+    return {**shown, "spotifyId": track.key.removeprefix("spotify:")}
 
 
-async def find_track(track_id: str) -> dict:
-    track = await db.tracks.find_one({"_id": object_id(track_id)})
+async def find_track(db: AsyncSession, track_id: str) -> Track:
+    track = await db.get(Track, parse_id(track_id))
     if not track:
         raise ApiError(404, "We could not find that track")
     return track
 
 
-async def public_tracks(ids: list) -> list[dict]:
+async def library_tracks(db: AsyncSession) -> list[Track]:
+    return list(await db.scalars(select(Track).where(Track.source == "library")))
+
+
+async def public_tracks(db: AsyncSession, ids: list[UUID]) -> list[dict]:
     """These tracks, in this order."""
-    found = {t["_id"]: t async for t in db.tracks.find({"_id": {"$in": ids}})}
-    return [public_track(found[i]) for i in ids if i in found]
+    found = {t.id: t for t in await db.scalars(select(Track).where(Track.id.in_(ids)))}
+    return [public_track(found[i]) for i in ids]
 
 
-async def shared_company():
-    shared = db.playlists.find({"shared": True}, {"tracks": 1}).sort("updatedAt", -1).limit(2000)
-    return company_of([p["tracks"] async for p in shared])
+async def shared_company(db: AsyncSession):
+    """How often tracks sit together in the 2000 most recently changed shared playlists."""
+    recent = select(Playlist.id).where(Playlist.shared).order_by(Playlist.updated_at.desc()).limit(2000)
+    lists = defaultdict(list)
+    for playlist, track in await db.execute(
+        select(PlaylistTrack.playlist_id, PlaylistTrack.track_id).where(PlaylistTrack.playlist_id.in_(recent))
+    ):
+        lists[playlist].append(track)
+    return company_of(list(lists.values()))
 
 
 @router.get("/tracks")
-async def library(q: Annotated[str, Query(max_length=80)] = "", genre: Annotated[str, Query(max_length=30)] = ""):
-    match: dict = {"source": "library"}
+async def library(
+    db: Db, q: Annotated[str, Query(max_length=80)] = "", genre: Annotated[str, Query(max_length=30)] = "",
+):
+    found = select(Track).where(Track.source == "library").order_by(Track.plays.desc(), Track.title)
     if genre:
-        match["genre"] = genre
-    if words := q.split():
-        match["$and"] = [
-            {"$or": [{field: {"$regex": re.escape(word), "$options": "i"}} for field in ("title", "artist", "genre", "moods")]}
-            for word in words
-        ]
-    return {"tracks": [public_track(t) async for t in db.tracks.find(match).sort({"plays": -1, "title": 1})]}
+        found = found.where(Track.genre == genre)
+    # Every word has to match somewhere, so "vector night" narrows the search.
+    for word in q.split():
+        found = found.where(or_(*(column.icontains(word, autoescape=True) for column in SEARCHED)))
+    return {"tracks": [public_track(t) for t in await db.scalars(found)]}
 
 
 @router.get("/genres")
-async def genres():
-    return {"genres": sorted(await db.tracks.distinct("genre", {"source": "library"}))}
+async def genres(db: Db):
+    names = select(Track.genre).where(Track.source == "library").distinct().order_by(Track.genre)
+    return {"genres": list(await db.scalars(names))}
 
 
 @router.get("/spotify/search")
@@ -73,43 +89,46 @@ async def spotify(q: Annotated[str, Query(min_length=1, max_length=80)], request
 
 
 @router.get("/me/home")
-async def home(user: Member):
-    tracks = await db.tracks.find({"source": "library"}).to_list()
-    plays = await db.plays.find({"user": user["_id"]}).sort("at", -1).limit(100).to_list()
+async def home(user: Member, db: Db):
+    plays = list(await db.scalars(
+        select(Play.track_id).where(Play.user_id == user.id).order_by(Play.created_at.desc()).limit(100)
+    ))
+    in_playlists = await db.scalars(select(PlaylistTrack.track_id).join(Playlist).where(Playlist.owner_id == user.id))
     seeds: dict = defaultdict(float)
-    for track in user["likes"]:
+    for track in await liked_ids(db, user):
         seeds[track] += 1
-    async for playlist in db.playlists.find({"owner": user["_id"]}, {"tracks": 1}):
-        for track in playlist["tracks"]:
-            seeds[track] += 0.6
-    for i, play in enumerate(plays):
-        seeds[play["track"]] += 0.25 * 0.95**i  # recent plays count most
-    picks = recommend(tracks, dict(seeds), await shared_company())
-    recent = list(dict.fromkeys(play["track"] for play in plays))[:6]
+    for track in in_playlists:
+        seeds[track] += 0.6
+    for i, track in enumerate(plays):
+        seeds[track] += 0.25 * 0.95**i  # recent plays count most
+    picks = recommend(await library_tracks(db), dict(seeds), await shared_company(db))
     return {
         "recommended": [{**public_track(track), "because": because} for track, because in picks],
-        "recent": await public_tracks(recent),
+        "recent": await public_tracks(db, list(dict.fromkeys(plays))[:6]),
     }
 
 
 @router.get("/me/likes")
-async def likes(user: Member):
-    return {"tracks": await public_tracks(user["likes"][::-1])}
+async def likes(user: Member, db: Db):
+    return {"tracks": await public_tracks(db, await liked_ids(db, user))}
 
 
 @router.put("/me/likes/{track_id}", status_code=204)
-async def like(track_id: str, user: Member):
-    track = await find_track(track_id)
-    await db.users.update_one({"_id": user["_id"]}, {"$addToSet": {"likes": track["_id"]}})
+async def like(track_id: str, user: Member, db: Db):
+    track = await find_track(db, track_id)
+    await db.execute(insert(Like).values(user_id=user.id, track_id=track.id).on_conflict_do_nothing())
+    await db.commit()
 
 
 @router.delete("/me/likes/{track_id}", status_code=204)
-async def unlike(track_id: str, user: Member):
-    await db.users.update_one({"_id": user["_id"]}, {"$pull": {"likes": object_id(track_id)}})
+async def unlike(track_id: str, user: Member, db: Db):
+    await db.execute(delete(Like).where(Like.user_id == user.id, Like.track_id == parse_id(track_id)))
+    await db.commit()
 
 
 @router.post("/me/plays", status_code=204)
-async def played(body: PlayBody, user: Member):
-    track = await find_track(body.track)
-    await db.plays.insert_one({"user": user["_id"], "track": track["_id"], "at": datetime.now(UTC)})
-    await db.tracks.update_one({"_id": track["_id"]}, {"$inc": {"plays": 1}})
+async def played(body: PlayBody, user: Member, db: Db):
+    track = await find_track(db, body.track)
+    db.add(Play(user_id=user.id, track_id=track.id))
+    await db.execute(update(Track).where(Track.id == track.id).values(plays=Track.plays + 1))
+    await db.commit()

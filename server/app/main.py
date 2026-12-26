@@ -7,37 +7,28 @@ from fastapi.staticfiles import StaticFiles
 from . import auth, playlists, tracks
 from .catalogue import MEDIA
 from .config import config
-from .db import db
+from .db import database
 from .errors import add_error_handlers
 from .rooms import sio
 from .security import SecurityHeaders
-from .seed import seed
+from .seed import seed_if_empty
 from .site import serve_site
-
-
-async def create_indexes():
-    await db.users.create_index("email", unique=True)
-    await db.tracks.create_index("key", unique=True)
-    await db.tracks.create_index("source")
-    await db.playlists.create_index("owner")
-    await db.playlists.create_index({"shared": 1, "updatedAt": -1})
-    await db.plays.create_index({"user": 1, "at": -1})
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    db.connect(config.mongo_uri)
-    await create_indexes()
-    if config.demo and not await db.tracks.estimated_document_count():
-        await seed()
+    database.connect(config.database_url)
+    await database.migrate()
+    if config.demo:
+        await seed_if_empty()
     print(f"Spotify Remix is running at http://localhost:{config.port}", flush=True)
     yield
-    await db.close()
+    await database.close()
 
 
 show_docs = config.demo or not config.production
 api = FastAPI(
-    title="Spotify Remix", version="2.0.0", lifespan=lifespan, redoc_url=None,
+    title="Spotify Remix", version="3.0.0", lifespan=lifespan, redoc_url=None,
     docs_url="/api/docs" if show_docs else None, openapi_url="/api/openapi.json" if show_docs else None,
 )
 add_error_handlers(api)

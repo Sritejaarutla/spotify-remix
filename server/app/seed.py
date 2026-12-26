@@ -1,42 +1,48 @@
 """Adds the music library: python -m app.seed"""
 import asyncio
-from datetime import UTC, datetime
 
-from pymongo import ReturnDocument, UpdateOne
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .auth import hash_password
 from .catalogue import LIBRARY, STARTER_PLAYLISTS
 from .config import config
-from .db import db
-from .users import new_user
+from .db import database
+from .models import Playlist, PlaylistTrack, Track, User
+
+HOUSE = "house@spotify-remix.invalid"
 
 
-async def seed():
-    """Adds missing tracks and the house playlists. Safe to run again."""
-    await db.tracks.bulk_write([UpdateOne({"key": t["key"]}, {"$setOnInsert": t}, upsert=True) for t in LIBRARY])
+async def seed(db: AsyncSession):
+    """Adds missing tracks, and the house playlists the first time. Safe to run again."""
+    await db.execute(insert(Track).values(LIBRARY).on_conflict_do_nothing())
+    ids = {t.key: t.id for t in await db.scalars(select(Track).where(Track.source == "library"))}
     # The house account has no password, so nobody can sign in to it.
-    house = new_user("House", "house@spotify-remix.invalid")
-    house = await db.users.find_one_and_update(
-        {"email": house["email"]}, {"$setOnInsert": house}, upsert=True, return_document=ReturnDocument.AFTER,
-    )
-    ids = {t["key"]: t["_id"] async for t in db.tracks.find({"source": "library"}, {"key": 1})}
-    for name, description, keys in STARTER_PLAYLISTS:
-        now = datetime.now(UTC)
-        playlist = {
-            "description": description, "shared": True, "ownerName": house["name"],
-            "tracks": [ids[key] for key in keys], "createdAt": now, "updatedAt": now,
-        }
-        await db.playlists.update_one({"owner": house["_id"], "name": name}, {"$setOnInsert": playlist}, upsert=True)
+    house = await db.scalar(insert(User).values(name="House", email=HOUSE).on_conflict_do_nothing().returning(User.id))
+    if house:
+        for name, description, keys in STARTER_PLAYLISTS:
+            entries = [PlaylistTrack(track_id=ids[key], position=i) for i, key in enumerate(keys)]
+            db.add(Playlist(owner_id=house, name=name, description=description, shared=True, entries=entries))
     if config.demo:
-        user = new_user("Demo", "demo@example.com", passwordHash=hash_password("demo-password"))
-        await db.users.update_one({"email": user["email"]}, {"$setOnInsert": user}, upsert=True)
+        demo = {"name": "Demo", "email": "demo@example.com", "password_hash": hash_password("demo-password")}
+        await db.execute(insert(User).values(**demo).on_conflict_do_nothing())
+    await db.commit()
+
+
+async def seed_if_empty():
+    async with database.session() as db:
+        if not await db.scalar(select(func.count()).select_from(Track)):
+            await seed(db)
 
 
 async def main():
-    db.connect(config.mongo_uri)
-    await seed()
-    print(f"Library ready: {await db.tracks.count_documents({})} tracks")
-    await db.close()
+    database.connect(config.database_url)
+    await database.migrate()
+    async with database.session() as db:
+        await seed(db)
+        print(f"Library ready: {await db.scalar(select(func.count()).select_from(Track))} tracks")
+    await database.close()
 
 
 if __name__ == "__main__":

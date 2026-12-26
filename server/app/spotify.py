@@ -3,11 +3,13 @@ import asyncio
 import time
 
 import httpx
-from pymongo import ReturnDocument
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import config
-from .db import db
 from .errors import ApiError
+from .models import Track
 
 http = httpx.AsyncClient(timeout=8)
 
@@ -65,7 +67,6 @@ def to_track(item: dict) -> dict:
         "source": "spotify", "key": f"spotify:{item['id']}", "title": item["name"],
         "artist": ", ".join(a["name"] for a in item["artists"]),
         "duration": round(item["duration_ms"] / 1000), "image": images[-2:][0]["url"] if images else None,
-        "moods": [], "plays": 0,
     }
 
 
@@ -73,16 +74,17 @@ async def search_spotify(q: str) -> list[dict]:
     # Personal-tier apps get at most 10 results a page (February 2026).
     found = await get("/search", q=q, type="track", limit=10)
     return [
-        {**to_track(item), "id": f"spotify:{item['id']}", "spotifyId": item["id"]}
+        {**to_track(item), "moods": [], "id": f"spotify:{item['id']}", "spotifyId": item["id"]}
         for item in found["tracks"]["items"] if item
     ]
 
 
-async def import_track(spotify_id: str) -> dict:
+async def import_track(db: AsyncSession, spotify_id: str) -> Track:
     """Saves a Spotify track by id. Details come from Spotify, never from the browser."""
-    key = {"key": f"spotify:{spotify_id}"}
-    known = await db.tracks.find_one(key)
-    if known:
-        return known
-    details = to_track(await get(f"/tracks/{spotify_id}"))
-    return await db.tracks.find_one_and_update(key, {"$setOnInsert": details}, upsert=True, return_document=ReturnDocument.AFTER)
+    known = select(Track).where(Track.key == f"spotify:{spotify_id}")
+    track = await db.scalar(known)
+    if not track:
+        details = to_track(await get(f"/tracks/{spotify_id}"))
+        await db.execute(insert(Track).values(**details).on_conflict_do_nothing())
+        track = await db.scalar(known)
+    return track
