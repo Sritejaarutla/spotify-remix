@@ -32,6 +32,8 @@ A music player with playlists, recommendations, and rooms where everyone hears t
 
 You need [Node 22+](https://nodejs.org) and [Python 3.11+](https://www.python.org/downloads/). The demo sets up its own Python environment and temporary database.
 
+On Windows, double-click `start-windows.bat`. Or, on any system:
+
 ```bash
 npm install
 npm run demo
